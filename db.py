@@ -296,8 +296,9 @@ def import_test_from_dict(data: Dict[str, Any], overwrite: bool = False) -> int:
     if overwrite and test.get("id"):
         delete_test(int(test.get("id")))
     tid = add_test(test.get("name"))
-    for q in questions:
-        add_question(tid, q.get("question"), q.get("option_a"), q.get("option_b"), q.get("option_c"), q.get("option_d"), q.get("correct"))
+    for question in questions:  # Tuzatildi: 'Follow up questions' o‘rniga 'question' va 'the list' o‘rniga 'questions'
+        add_question(tid, question.get("question"), question.get("option_a"), question.get("option_b"), 
+                     question.get("option_c"), question.get("option_d"), question.get("correct"))
     return tid
 
 # ----------------------------- Migration helper -----------------------------

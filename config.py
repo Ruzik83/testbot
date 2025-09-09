@@ -12,6 +12,9 @@ ADMIN_IDS = [5078020313]
 # Secret code for interactive test creation
 ADMIN_CODE = "admin2891"
 
+# User access code
+USER_CODE = "superrustili"
+
 # Test limits
 TEST_MAX_QUESTIONS = 40
 

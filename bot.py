@@ -14,12 +14,9 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("bot")
 
 def main():
-    # Bazani ishga tushirish
     init_db()
-
     app = Application.builder().token(BOT_TOKEN).build()
 
-    # Admin va foydalanuvchi komandalarini qo‘shish
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("testyaratish", cmd_testyaratish))
@@ -30,11 +27,7 @@ def main():
     app.add_handler(CommandHandler("showtests", cmd_showtests))
     app.add_handler(CommandHandler("deletetest", cmd_deletetest))
     app.add_handler(CommandHandler("stats", cmd_stats))
-
-    # Foydalanuvchi xabarlarini qabul qilish
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_menu))
-
-    # Inline callbacklar
     app.add_handler(CallbackQueryHandler(handle_answer, pattern=r"^answer:"))
     app.add_handler(CallbackQueryHandler(handle_starttest_cb, pattern=r"^starttest:"))
 

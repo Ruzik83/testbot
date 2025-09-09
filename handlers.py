@@ -2,7 +2,7 @@
 import logging
 from telegram import Update
 from telegram.ext import ContextTypes
-from config import ADMIN_IDS, ADMIN_CODE, TEST_MAX_QUESTIONS
+from config import ADMIN_IDS, ADMIN_CODE, TEST_MAX_QUESTIONS, USER_CODE
 from db import (
     add_test, add_question, count_questions, list_tests, delete_test,
     add_link, delete_link, list_links, get_available_link, increment_link_users,
@@ -13,9 +13,6 @@ from utils import send_question, safe_text, finish as utils_finish
 
 logger = logging.getLogger("handlers")
 
-# ==========================
-# Admin: Test yaratish
-# ==========================
 async def cmd_testyaratish(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if uid not in ADMIN_IDS:
@@ -57,16 +54,10 @@ async def cmd_showtests(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     text = "📋 Testlar:\n"
     for t in tests:
-        try:
-            tid, name = t["id"], t["name"]
-        except TypeError:
-            tid, name = t[0], t[1]
+        tid, name = t["id"], t["name"]
         text += f"{tid}) {safe_text(name)}\n"
     await update.message.reply_text(text)
 
-# ==========================
-# Admin: Links
-# ==========================
 async def cmd_addlink(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if uid not in ADMIN_IDS:
@@ -114,20 +105,10 @@ async def cmd_showlinks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text += f"{r['id']}) {r['group_type']} — {r['url']} ({r['current_users']}/{r['max_users'] or '∞'})\n"
     await update.message.reply_text(text)
 
-# ==========================
-# User: Test boshlash
-# ==========================
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    tests = list_tests()
-    if not tests:
-        await update.message.reply_text("❌ Hozircha testlar mavjud emas.")
-        return
-    buttons = [(t["id"], t["name"]) for t in tests]
-    kb = test_selection_keyboard(buttons)
-    await update.message.reply_text(
-        "Iltimos ishlamoqchi bo‘lgan testni tanlang:", 
-        reply_markup=kb
-    )
+    context.user_data.clear()
+    context.user_data["mode"] = "awaiting_user_code"
+    await update.message.reply_text("🔑 Iltimos, kirish kodini kiriting:")
 
 async def handle_starttest_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -150,12 +131,20 @@ async def handle_starttest_cb(update: Update, context: ContextTypes.DEFAULT_TYPE
     add_user_if_not_exists(q.from_user.id, q.from_user.full_name or "", q.from_user.username or "")
     await send_question(update, context)
 
-# ==========================
-# Admin + Menu Handler
-# ==========================
 async def handle_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (update.message.text or "").strip()
     ud = context.user_data
+
+    # User code flow
+    if ud.get("mode") == "awaiting_user_code":
+        if text == USER_CODE:
+            ud["mode"] = None
+            await update.message.reply_text("Salom, xush kelibsiz! 😊\nShu tugmalardan birini tanlang:")
+            is_admin = update.effective_user.id in ADMIN_IDS
+            await update.message.reply_text("Menyu:", reply_markup=main_menu(is_admin))
+        else:
+            await update.message.reply_text("❌ Kod noto‘g‘ri. Qayta urinib ko‘ring.")
+        return
 
     # Admin code flow
     if ud.get("mode") == "awaiting_admin_code":
@@ -201,10 +190,10 @@ async def handle_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if ud.get("mode") == "awaiting_correct":
         correct = text.strip().upper()
-        if correct not in ("A","B","C","D"):
+        if correct not in ("A", "B", "C", "D"):
             await update.message.reply_text("❌ To‘g‘ri javob: A, B, C yoki D bo‘lishi kerak.")
             return
-        qcount = ud.get("qcount",0)
+        qcount = ud.get("qcount", 0)
         if qcount >= TEST_MAX_QUESTIONS:
             ud["mode"] = None
             await update.message.reply_text(f"❌ Savol maksimal {TEST_MAX_QUESTIONS} ga yetdi. /done bilan tugating.")
@@ -224,9 +213,19 @@ async def handle_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     # Main menu
-    if text == "🧪 Testni boshlash":
-        return await cmd_start(update, context)
-    if text == "📊 Ballarim":
+    if text == "🧪 Test boshlash":
+        tests = list_tests()
+        if not tests:
+            await update.message.reply_text("❌ Hozircha testlar mavjud emas.")
+            return
+        buttons = [(t["id"], t["name"]) for t in tests]
+        kb = test_selection_keyboard(buttons)
+        text = "📋 Quyidagi testlardan birini tanlang:\n\n"
+        for t in tests:
+            text += f"{t['id']}) {safe_text(t['name'])}\n"
+        await update.message.reply_text(text, reply_markup=kb)
+        return
+    if text == "📊 Ballarimni ko‘rish":
         u = get_user(update.effective_user.id)
         if not u:
             return await update.message.reply_text("Siz hali test ishlamadingiz.")
@@ -243,26 +242,25 @@ async def handle_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if text == "⏹ To‘xtatish":
         ud.clear()
         return await update.message.reply_text("Test bekor qilindi.")
-    if text == "🆕 Test yaratish":
-        return await cmd_testyaratish(update, context)
     if text == "🔗 Link qo‘shish":
         if update.effective_user.id in ADMIN_IDS:
             return await update.message.reply_text("Link qo‘shish uchun: /addlink A1 https://t.me/... [max_users]")
         return await update.message.reply_text("⛔ Siz admin emassiz.")
-    
-    await update.message.reply_text("🤖 Menyudan tanlang yoki admin bo‘lsangiz /testyaratish bilan test qo‘shing.")
+    if text == "📋 Testlar ro'yxati":
+        if update.effective_user.id in ADMIN_IDS:
+            return await cmd_showtests(update, context)
+        return await update.message.reply_text("⛔ Siz admin emassiz.")
 
-# ==========================
-# Inline answer callback
-# ==========================
+    await update.message.reply_text("🤖 Iltimos, menyudan tanlang.")
+
 async def handle_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     ud = context.user_data
     questions = ud.get("questions", [])
     idx = ud.get("current_index", 0)
-    parts = q.data.split(":",1)
-    choice = parts[1].upper() if len(parts)>1 else parts[0].upper()
+    parts = q.data.split(":", 1)
+    choice = parts[1].upper() if len(parts) > 1 else parts[0].upper()
     if not questions or idx >= len(questions):
         await q.message.reply_text("❌ Savol topilmadi yoki test yakunlangan.")
         ud.clear()
@@ -270,7 +268,7 @@ async def handle_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     qrow = questions[idx]
     correct = qrow["correct"].upper()
     if choice == correct:
-        ud["score"] = ud.get("score",0)+1
+        ud["score"] = ud.get("score", 0) + 1
         await q.message.reply_text("✅ To‘g‘ri!")
     else:
         await q.message.reply_text(f"❌ Noto‘g‘ri. To‘g‘ri javob: {correct}")
@@ -280,9 +278,6 @@ async def handle_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         await utils_finish(update, context)
 
-# ==========================
-# Stats & Help
-# ==========================
 async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id not in ADMIN_IDS:
         return
@@ -308,8 +303,8 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (
         "🤖 Bot komandalar:\n\n"
         "🧑‍🎓 Foydalanuvchilar:\n"
-        "  • 🧪 Testni boshlash\n"
-        "  • 📊 Ballarim\n"
+        "  • 🧪 Test boshlash\n"
+        "  • 📊 Ballarimni ko‘rish\n"
         "  • ⏹ To‘xtatish\n\n"
         "🛠 Admin:\n"
         "  • /testyaratish – test yaratish\n"
