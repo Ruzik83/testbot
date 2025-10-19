@@ -8,7 +8,6 @@ def main_menu(is_admin: bool = False):
         [KeyboardButton("📊 Ballarimni ko‘rish"), KeyboardButton("⏹ To'xtatish")]
     ]
     if is_admin:
-        buttons.append([KeyboardButton("🔗 Link qo'shish")])
         buttons.append([KeyboardButton("📋 Testlar ro'yxati")])
     return ReplyKeyboardMarkup(buttons, resize_keyboard=True)
 

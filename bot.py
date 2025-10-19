@@ -15,6 +15,7 @@ logger = logging.getLogger("bot")
 
 def main():
     init_db()
+
     app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", cmd_start))
@@ -31,8 +32,8 @@ def main():
     app.add_handler(CallbackQueryHandler(handle_answer, pattern=r"^answer:"))
     app.add_handler(CallbackQueryHandler(handle_starttest_cb, pattern=r"^starttest:"))
 
-    logger.info("Bot ishga tushdi.")
-    app.run_polling()
+    logger.info("Bot ishga tushdi ✅")
+    app.run_polling()  # ❗ bu joyni async emas, sinxron qoldiramiz
 
 if __name__ == "__main__":
     main()
