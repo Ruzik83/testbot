@@ -5,7 +5,7 @@ import os
 # ===============================
 
 # Bot token (sizning tokeningiz)
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "8379535331:AAHWjy58p1Q4WtoB01_hKtPuVdVJK4aBQ8A")
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "7274375293:AAEn24Ue8UheruiECmKVaV6J5UDuooRvFDM")
 
 # Admin ID ro‘yxati
 ADMIN_IDS = [int(x) for x in os.environ.get("ADMIN_IDS", "").split(",") if x.strip()] or [5078020313]

@@ -25,18 +25,14 @@ Notes:
 
 import logging
 from typing import Optional, List, Dict, Any
+import db
 
 from telegram import Update, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes, CallbackContext
 
 # Project modules (must exist in your project)
 from config import ADMIN_IDS, ADMIN_CODE, TEST_MAX_QUESTIONS
-from db import (
-    add_test, add_question, count_questions, list_tests, delete_test,
-    add_link, delete_link, list_links, get_available_link, increment_link_users,
-    save_result, get_user, list_results, get_questions,
-    add_user_if_not_exists, update_user_group_and_score
-)
+from db import *
 from keyboards import main_menu, test_selection_keyboard, answer_buttons
 from utils import send_question, safe_text, finish as utils_finish
 
@@ -58,9 +54,9 @@ def _is_user_registered(user_id: int) -> bool:
         return False
 
 
-def _make_contact_keyboard() -> ReplyKeyboardMarkup:
-    kb = [[KeyboardButton("📱 Telefon raqamini yuborish", request_contact=True)]]
-    return ReplyKeyboardMarkup(kb, resize_keyboard=True, one_time_keyboard=True)
+# def _make_contact_keyboard() -> ReplyKeyboardMarkup:
+#     kb = [[KeyboardButton("📱 Telefon raqamini yuborish", request_contact=True)]]
+#     return ReplyKeyboardMarkup(kb, resize_keyboard=True, one_time_keyboard=True)
 
 
 # ---------------------------------------------------------------------------
@@ -197,97 +193,156 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # Test start callback (user selects a test via inline button)
 # ---------------------------------------------------------------------------
 async def handle_starttest_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
-    # parse test id
+    query = update.callback_query
+    await query.answer()
+
     try:
-        tid = int(q.data.split(":", 1)[1])
+        tid = int(query.data.split(":", 1)[1])
     except Exception:
-        await q.message.reply_text("❌ Xato test id.")
+        await query.message.reply_text("❌ Xato test ID.")
         return
 
+    # Test savollarini DB dan olish
     questions = get_questions(tid)
     if not questions:
-        await q.message.reply_text("❌ Bu testda savollar mavjud emas.")
+        await query.message.reply_text("❌ Bu testda savollar mavjud emas.")
         return
 
-    # prepare user session state
+    # User sessionni sozlash
     ud = context.user_data
     ud.clear()
     ud["mode"] = "in_test"
     ud["test_id"] = tid
-    ud["questions"] = questions
     ud["current_index"] = 0
     ud["score"] = 0
 
-    # ensure user exists (without phone if not provided yet)
-    add_user_if_not_exists(q.from_user.id, q.from_user.full_name or "", q.from_user.username or "", None)
+    add_user_if_not_exists(
+        query.from_user.id,
+        query.from_user.full_name or "",
+        query.from_user.username or "",
+        None
+    )
 
-    # send first question
-    await send_question(update, context)
+    # Test nomini chiqarish
+    from db import get_test_name
+    name = get_test_name(tid)
+    await query.message.reply_text(f"🧪 *{name or 'Test'}* boshlandi!", parse_mode="Markdown")
+
+    # Bu yerda update emas, query.message orqali yuborish kerak
+    fake_update = Update(update.update_id, message=query.message)
+    await send_question(fake_update, context)
+
 
 
 # ---------------------------------------------------------------------------
 # MAIN MENU HANDLER: handles both registration steps and menu commands
 # ---------------------------------------------------------------------------
 async def handle_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Central message handler. Controls registration flows, admin creation flows and menu commands."""
     message = update.message
     text = (message.text or "").strip() if message else ""
     ud = context.user_data
 
-    # ---------------- Registration: Name -> Contact (ONLY via contact button) ----------------
+    # ------------------- TEST JARAYONIDA JAVOB QABUL QILISH -------------------
+    if ud.get("mode") == "in_test":
+        answer = (text or "").strip()
+        qlist = ud["questions"]
+        i = ud["current_index"]
+        current = qlist[i]
+
+        if answer.upper() not in ("A", "B", "C", "D"):
+            await message.reply_text("❌ Iltimos, A, B, C yoki D deb yozing.")
+            return
+
+        # To‘g‘ri javob bo‘lsa, ball qo‘shamiz
+        if answer.upper() == current["correct"].upper():
+            ud["score"] = ud.get("score", 0) + 1
+
+        # Keyingi savolga o‘tamiz
+        ud["current_index"] += 1
+        i += 1
+
+        # Agar test tugagan bo‘lsa:
+        if i >= len(qlist):
+            score = ud["score"]
+            total = len(qlist)
+            test_id = ud.get("test_id")
+
+            # Natijani saqlaymiz
+            save_result(update.effective_user.id, test_id, score, total)
+
+            # Natija hisoblangandan keyin:
+            percent = int((score / total) * 100)
+            group_letter = "A" if percent >= 80 else "B"
+
+            # Bazadan mos guruhni topamiz
+            link = db.get_available_group_link(group_letter)
+            if not link:
+                # Agar yo‘q bo‘lsa — avtomatik yangi guruh yaratamiz
+                link = db.create_group_if_needed(group_letter)
+
+            if link:
+                group_name = link["group_type"]
+                url = link["url"]
+                text = (
+                    f"✅ Test tugadi!\n"
+                    f"Sizning natijangiz: {score}/{total} ({percent}%)\n"
+                    f"Siz {group_name} guruhiga yo‘naltirildingiz.\n"
+                    f"🔗 Guruh havolasi: {url}"
+                )
+            else:
+                text = (
+                    f"✅ Test tugadi!\n"
+                    f"Sizning natijangiz: {score}/{total} ({percent}%)\n"
+                    f"❌ Hozircha {group_letter} guruhlar mavjud emas. Admin qo‘shishi kerak."
+                )
+
+            await update.message.reply_text(text)
+            ud.clear()
+            return
+
+
+        # Aks holda keyingi savolni yuboramiz
+        ud["current_index"] = i
+        await send_question(update, context)
+        return
+
+    # ------------------- REGISTRATION: Name -> Phone -------------------
     if ud.get("mode") == "awaiting_name":
-        # Save the provided name and ask for contact via contact button (only)
         full_name = text or update.effective_user.full_name or ""
         ud["full_name"] = full_name
         ud["mode"] = "awaiting_phone"
-
-        # Send keyboard with contact request (the user must press the button)
-        await message.reply_text("📱 Iltimos, telefon raqamingizni pastdagi tugma orqali yuboring:", reply_markup=_make_contact_keyboard())
+        await message.reply_text(
+            "📞 Rahmat! Endi telefon raqamingizni kiriting.\n"
+            "Masalan: +998901234567 yoki 998901234567 ko‘rinishida yozing:"
+        )
         return
 
     if ud.get("mode") == "awaiting_phone":
-        # We only accept a contact message, not plain typed phone numbers
-        contact = message.contact if message else None
-        if not contact or not getattr(contact, "phone_number", None):
-            # If user tries to type phone manually, politely remind to use the button
-            await message.reply_text("❗ Iltimos, raqamni yozish orqali emas, pastdagi tugma orqali yuboring (📱 Telefon raqamini yuborish).")
+        import re
+        phone = text.strip().replace(" ", "")
+        if not re.match(r"^\+?\d{9,15}$", phone):
+            await message.reply_text("❌ Telefon formati noto‘g‘ri. Qayta yozing.")
             return
 
-        phone_number = contact.phone_number
-        full_name = ud.get("full_name") or update.effective_user.full_name or ""
-        username = update.effective_user.username or None
+        full_name = ud.get("full_name") or (update.effective_user.full_name or "")
+        username = update.effective_user.username or ""
+        user_id = update.effective_user.id
 
-        # Save user to DB
         try:
-            add_user_if_not_exists(update.effective_user.id, full_name, username, phone_number)
+            add_user_if_not_exists(user_id, full_name, username, phone)
+            ud.clear()
+            await message.reply_text(f"✅ Rahmat, {full_name}! Telefon raqamingiz saqlandi.")
+            await message.reply_text(
+                "Menyu:",
+                reply_markup=main_menu(update.effective_user.id in ADMIN_IDS)
+            )
         except Exception as e:
-            logger.exception("Foydalanuvchini bazaga saqlashda xato: %s", e)
-            await message.reply_text("❌ Foydalanuvchini saqlashda xatolik yuz berdi. Iltimos, keyinroq qayta urinib ko‘ring.")
+            logger.exception("❌ Bazaga yozishda xato: %s", e)
+            await message.reply_text("❌ Saqlashda xatolik. Keyinroq urinib ko‘ring.")
             ud.clear()
-            return
-
-        ud.clear()
-        await message.reply_text(f"✅ Rahmat, {full_name}! Telefon raqamingiz {phone_number} saqlandi.")
-        await message.reply_text("Menyu:", reply_markup=main_menu(update.effective_user.id in ADMIN_IDS))
         return
 
-    # ---------------- Backwards-compatible user/admin code (if you used codes earlier) ----------------
-    if ud.get("mode") == "awaiting_user_code":
-        # Deprecated — kept for backward compatibility
-        if text == "":
-            await message.reply_text("❌ Iltimos kodni kiriting.")
-            return
-        from config import USER_CODE  # type: ignore
-        if text == USER_CODE:
-            ud.clear()
-            await message.reply_text("Kod tasdiqlandi. Xush kelibsiz!", reply_markup=main_menu(update.effective_user.id in ADMIN_IDS))
-        else:
-            await message.reply_text("❌ Kod noto‘g‘ri. Qayta urinib ko‘ring.")
-        return
-
-    # ---------------- Admin creation flow steps ----------------
+    # ------------------- ADMIN: TEST YARATISH -------------------
     if ud.get("mode") == "awaiting_admin_code":
         if text == ADMIN_CODE:
             ud["mode"] = "awaiting_test_name"
@@ -298,13 +353,10 @@ async def handle_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if ud.get("mode") == "awaiting_test_name":
         tid = add_test(text[:200])
-        ud["test_id"] = tid
-        ud["mode"] = "awaiting_question"
-        ud["qcount"] = 0
+        ud.update({"test_id": tid, "mode": "awaiting_question", "qcount": 0})
         await message.reply_text(f"✅ Test yaratildi (id={tid}). Endi 1-savolni kiriting:")
         return
 
-    # ---------------- Admin question creation wizard ----------------
     if ud.get("mode") == "awaiting_question":
         ud["current_question"] = text
         ud["mode"] = "awaiting_option_a"
@@ -338,13 +390,9 @@ async def handle_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if ud.get("mode") == "awaiting_correct":
         correct = text.strip().upper()
         if correct not in ("A", "B", "C", "D"):
-            await message.reply_text("❌ To‘g‘ri javob: A, B, C yoki D bo‘lishi kerak.")
+            await message.reply_text("❌ A, B, C yoki D yozing.")
             return
-        qcount = ud.get("qcount", 0)
-        if qcount >= TEST_MAX_QUESTIONS:
-            ud.clear()
-            await message.reply_text(f"❌ Savol maksimal {TEST_MAX_QUESTIONS} ga yetdi. /done bilan tugating.")
-            return
+
         add_question(
             ud["test_id"],
             ud["current_question"],
@@ -354,46 +402,70 @@ async def handle_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ud["option_d"],
             correct
         )
-        ud["qcount"] = qcount + 1
+        ud["qcount"] = ud.get("qcount", 0) + 1
         ud["mode"] = "awaiting_question"
-        await message.reply_text(f"✅ Savol qo‘shildi. Jami: {ud['qcount']}. Yangi savol kiriting yoki /done yozing.")
+        await message.reply_text(
+            f"✅ Savol qo‘shildi. Jami: {ud['qcount']}. Keyingi savolni yozing yoki /done bosing."
+        )
         return
 
-    # ---------------- MENU ACTIONS ----------------
-    # Start test from menu
+    # ------------------- MENU ACTIONS -------------------
     if text == "🧪 Test boshlash":
         tests = list_tests()
         if not tests:
             await message.reply_text("❌ Hozircha testlar mavjud emas.")
             return
-        kb = test_selection_keyboard([(t['id'], t['name']) for t in tests])
-        txt = "📋 Quyidagi testlardan birini tanlang:\n\n"
+
+        txt = "📋 Quyidagi testlardan birini tanlang:\n"
         for t in tests:
             txt += f"{t['id']}) {safe_text(t['name'])}\n"
-        await message.reply_text(txt, reply_markup=kb)
+        txt += "\nTest ID yoki nomini yozing (masalan: `1` yoki `Matematika testi`):"
+        await message.reply_text(txt, parse_mode="Markdown")
+        ud["mode"] = "awaiting_test_choice"
         return
 
-    # See user's score
-    if text == "📊 Ballarimni ko‘rish":
-        u = get_user(update.effective_user.id)
-        if not u:
-            await message.reply_text("Siz hali test ishlamadingiz.")
+    if ud.get("mode") == "awaiting_test_choice":
+        choice = text.strip()
+        tid = None
+        tests = list_tests()
+
+        if choice.isdigit():
+            tid = int(choice)
+        else:
+            for t in tests:
+                if t["name"].lower() == choice.lower():
+                    tid = t["id"]
+                    break
+
+        if not tid:
+            await message.reply_text("❌ Bunday test topilmadi. ID yoki nomni to‘g‘ri yozing.")
             return
-        await message.reply_text(f"👤 {u.get('full_name') or '—'}\n📞 {u.get('phone') or '—'}\n🏆 Ball: {u.get('score', 0)}")
-        return
 
-    if text == "⏹ To‘xtatish":
+        questions = get_questions(tid)
+        if not questions:
+            await message.reply_text("❌ Bu testda savollar mavjud emas.")
+            ud.clear()
+            return
+
         ud.clear()
-        await message.reply_text("Test bekor qilindi.")
+        ud.update({
+            "mode": "in_test",
+            "test_id": tid,
+            "questions": questions,
+            "current_index": 0,
+            "score": 0
+        })
+
+        await message.reply_text(f"🧪 Test boshlandi! Javobni A/B/C/D shaklida yozing.")
+        await send_question(update, context)
         return
 
-    if text == "🔗 Link qo‘shish":
-        if update.effective_user.id in ADMIN_IDS:
-            await message.reply_text("Link qo‘shish uchun: /addlink A1 https://t.me/... [max_users]")
-            return
-        await message.reply_text("⛔ Siz admin emassiz.")
-        return
+    # Agar hech bir shartga to‘g‘ri kelmasa:
+    await message.reply_text("🤖 Iltimos, menyudan tanlang yoki tegishli buyruqni yozing.")
 
+
+
+    # --- Admin menyular ---
     if text == "📋 Testlar ro'yxati":
         if update.effective_user.id in ADMIN_IDS:
             await cmd_showtests(update, context)
@@ -401,15 +473,21 @@ async def handle_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await message.reply_text("⛔ Siz admin emassiz.")
         return
 
-    # Default fallback
-    await message.reply_text("🤖 Iltimos, menyudan tanlang (masalan: 🧪 Test boshlash).")
-    return
+    # --- Bekor qilish ---
+    if text == "⏹ To‘xtatish":
+        ud.clear()
+        await message.reply_text("Test bekor qilindi.")
+        return
+
+    # --- Default javob ---
+    await message.reply_text("🤖 Iltimos, menyudan tanlang yoki tegishli buyruqni yozing.")
+
 
 
 # ---------------------------------------------------------------------------
 # ANSWER HANDLER (callback queries from inline buttons)
 # ---------------------------------------------------------------------------
-async def handle_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def handle_answer(update, context):
     q = update.callback_query
     await q.answer()
     ud = context.user_data
@@ -421,23 +499,17 @@ async def handle_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ud.clear()
         return
 
-    # data format: answer:<index>:<choice> OR answer:<choice>
-    parts = (q.data or "").split(":")
-    # support both old and new callback formats
+    parts = q.data.split(":")
     if len(parts) == 3:
-        _, idx_s, choice = parts
-        try:
-            idx_cb = int(idx_s)
-        except Exception:
-            idx_cb = idx
+        _, idx_cb, choice = parts
+        idx_cb = int(idx_cb)
     else:
-        # fallback: assume current index
         choice = parts[-1]
         idx_cb = idx
 
     choice = choice.upper()
-    qrow = questions[idx_cb]
-    correct = (qrow.get("correct") or "").upper()
+    current = questions[idx_cb]
+    correct = current.get("correct").upper()
 
     if choice == correct:
         ud["score"] = ud.get("score", 0) + 1
@@ -446,17 +518,9 @@ async def handle_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_text(f"❌ Noto‘g‘ri. To‘g‘ri javob: {correct}")
 
     ud["current_index"] = idx_cb + 1
-    if ud["current_index"] < len(questions):
-        await send_question(update, context)
-    else:
-        # finish the test (use utils_finish or local save)
-        try:
-            # save result into DB
-            save_result(update.effective_user.id, ud.get("score", 0), len(questions))
-        except Exception as e:
-            logger.exception("Result save error: %s", e)
-        await utils_finish(update, context)
-        ud.clear()
+    await send_question(update, context)
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -497,7 +561,6 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "  • /addlink A1|B1 https://t.me/... [max] – link qo‘shish\n"
         "  • /dellink ID – link o‘chirish\n"
         "  • /showlinks – linklar ro‘yxati\n"
-        "  • /stats – umumiy statistika\n"
     )
     await update.message.reply_text(text)
 
@@ -534,23 +597,13 @@ async def handle_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"✅ Rahmat, {full_name}! Telefon raqamingiz {phone} saqlandi.")
     await update.message.reply_text("Menyu:", reply_markup=main_menu(user.id in ADMIN_IDS))
 
-
-# ---------------------------------------------------------------------------
-# Utility: register all handlers with Application instance (used by bot.py)
-# ---------------------------------------------------------------------------
 def register_handlers(app):
-    """Register command and message handlers on the given Application instance.
-
-    Example in bot.py:
-        from telegram.ext import Application
-        app = Application.builder().token(BOT_TOKEN).build()
-        import handlers
-        handlers.register_handlers(app)
-        app.run_polling()
-    """
-    # Command handlers
+    """Barcha handlerlarni ro‘yxatdan o‘tkazuvchi funksiya."""
     from telegram.ext import CommandHandler, MessageHandler, CallbackQueryHandler, filters
+    import logging
+    logger = logging.getLogger("bot")
 
+    # 🔹 Oddiy komandalar
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("testyaratish", cmd_testyaratish))
@@ -562,17 +615,21 @@ def register_handlers(app):
     app.add_handler(CommandHandler("showlinks", cmd_showlinks))
     app.add_handler(CommandHandler("stats", cmd_stats))
 
-    # CallbackQuery handlers for test start and answers
+    # 🔹 Testni boshlash (callback orqali)
     app.add_handler(CallbackQueryHandler(handle_starttest_cb, pattern=r"^starttest:"))
+
+    # 🔹 Test javoblarini qayta ishlash (callback orqali)
     app.add_handler(CallbackQueryHandler(handle_answer, pattern=r"^answer:"))
 
-    # Contact handler MUST be added before the general text handler so contact messages are processed
+    # 🔹 Foydalanuvchi kontakt yuborsa
     app.add_handler(MessageHandler(filters.CONTACT, handle_contact))
 
-    # Main text handler (registration, menu, admin flows)
+    # 🔹 Matnli xabarlar (menyu, test tanlash, ro‘yxatdan o‘tish, va h.k.)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_menu))
 
-    logger.info("Handlers registered.")
+    logger.info("✅ Barcha handlerlar ro‘yxatdan o‘tkazildi.")
 
 
-# End of handlers.py
+# ---------------------------------------------------------------------------
+# Utility: register all handlers with Application instance (used by bot.py)
+# ---------------------------------------------------------------------------

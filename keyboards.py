@@ -4,8 +4,7 @@ from typing import List, Dict, Union
 
 def main_menu(is_admin: bool = False):
     buttons = [
-        [KeyboardButton("🧪 Test boshlash")],
-        [KeyboardButton("📊 Ballarimni ko‘rish"), KeyboardButton("⏹ To'xtatish")]
+        [KeyboardButton("🧪 Test boshlash"), KeyboardButton("⏹ To'xtatish")]
     ]
     if is_admin:
         buttons.append([KeyboardButton("📋 Testlar ro'yxati")])

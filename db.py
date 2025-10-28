@@ -40,6 +40,17 @@ def get_connection() -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
+def add_result(user_id, test_id, score, total):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO results (user_id, test_id, score, total, created_at) VALUES (?, ?, ?, ?, datetime('now'))",
+        (user_id, test_id, score, total)
+    )
+    conn.commit()
+    conn.close()
+
+
 @contextmanager
 def get_cursor(commit: bool = False):
     """
@@ -57,6 +68,44 @@ def get_cursor(commit: bool = False):
         raise
     finally:
         conn.close()
+
+def get_user_group(user_id: int):
+    """Foydalanuvchining oldingi guruhini aniqlaydi (agar bo‘lsa)."""
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("""
+            SELECT links.group_type, links.url
+            FROM results
+            JOIN links ON results.group_id = links.id
+            WHERE results.user_id = ?
+            ORDER BY results.id DESC
+            LIMIT 1
+        """, (user_id,))
+        row = cur.fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def get_user_group(user_id: int):
+    """Foydalanuvchining allaqachon qaysi guruhda ekanini tekshiradi."""
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("""
+            SELECT links.group_type, links.url
+            FROM results
+            JOIN links ON results.group_id = links.id
+            WHERE results.user_id = ?
+            ORDER BY results.id DESC
+            LIMIT 1
+        """, (user_id,))
+        row = cur.fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
 
 def execute_query(query: str, params: Tuple = (), fetchone: bool = False, fetchall: bool = False, commit: bool = False):
     """
@@ -129,22 +178,45 @@ SCHEMA_QUERIES: List[str] = [
     """
 ]
 
+DB_PATH = "bot.db"
+
+def get_conn():
+    """SQLite bilan ulanishni yaratadi."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
 # -------------------------
 # Initialization & migrations
 # -------------------------
 def init_db():
-    """
-    Initialize DB: create tables and run safe migrations.
-    Call once at bot startup.
-    """
-    logger.info("Initializing DB file at: %s", DB_FILE)
-    with get_cursor(commit=True) as cur:
-        for q in SCHEMA_QUERIES:
-            cur.execute(q)
-    # Run migrations that are safe
-    migrate_add_created_at()
-    migrate_add_phone_column()
-    logger.info("Database initialized (or already existed).")
+    conn = get_conn()
+    cur = conn.cursor()
+
+    # Tests jadvali
+    cur.execute('''
+        CREATE TABLE IF NOT EXISTS tests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+
+    # Results jadvali — test_id bilan birga!
+    cur.execute('''
+        CREATE TABLE IF NOT EXISTS results (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            test_id INTEGER NOT NULL,
+            score INTEGER,
+            total INTEGER,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(test_id) REFERENCES tests(id)
+        )
+    ''')
+
+    conn.commit()
+    conn.close()
 
 def migrate_add_created_at():
     """
@@ -284,13 +356,18 @@ def list_links(group_prefix: Optional[str] = None) -> List[Dict[str, Any]]:
         rows = execute_query("SELECT * FROM links ORDER BY id", fetchall=True) or []
     return [dict(r) for r in rows]
 
-def get_available_link(group_letter: str) -> Optional[Dict[str, Any]]:
-    rows = list_links(group_letter)
-    for r in rows:
-        maxu = r["max_users"] if r["max_users"] is not None else GROUP_MAX_USERS_DEFAULT
-        if r["current_users"] < maxu:
-            return r
-    return None
+def get_available_group_link(group_letter: str):
+    """Return first available group link with free slots."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT * FROM links WHERE group_type LIKE ? AND current_users < max_users ORDER BY id ASC LIMIT 1",
+        (group_letter + "%",)
+    )
+    row = cur.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
 
 def increment_link_users(link_id: int):
     execute_query("UPDATE links SET current_users = current_users + 1 WHERE id=?", (link_id,), commit=True)
@@ -377,18 +454,40 @@ def update_user_group_and_score(user_id: int, group_type: Optional[str] = None, 
         params.append(user_id)
         execute_query(f"UPDATE users SET {', '.join(updates)} WHERE id=?", tuple(params), commit=True)
 
-def save_result(user_id: int, score: int, total: Optional[int] = None, link_id: Optional[int] = None):
-    execute_query("INSERT INTO results (user_id, score, total, link_id) VALUES (?, ?, ?, ?)", (user_id, score, total, link_id), commit=True)
+def save_result(user_id: int, test_id: int, score: int, total: Optional[int] = None, link_id: Optional[int] = None):
+    execute_query(
+        "INSERT INTO results (user_id, test_id, score, total, link_id) VALUES (?, ?, ?, ?, ?)",
+        (user_id, test_id, score, total, link_id),
+        commit=True
+    )
     # Keep a denormalized latest score in users table for quick access
     execute_query("UPDATE users SET score=? WHERE id=?", (score, user_id), commit=True)
+
+def get_group_link_by_name(group_name: str):
+    """Admin kiritgan guruh linkini bazadan olib keladi."""
+    row = execute_query("SELECT url FROM links WHERE group_type=?", (group_name,), fetchone=True)
+    return row["url"] if row else None
+
+
 
 def get_user(user_id: int) -> Optional[Dict[str, Any]]:
     row = execute_query("SELECT * FROM users WHERE id=?", (user_id,), fetchone=True)
     return dict(row) if row else None
 
-def list_results(limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
-    rows = execute_query("SELECT * FROM results ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset), fetchall=True) or []
-    return [dict(r) for r in rows]
+def list_results(user_id):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute('''
+        SELECT r.id, t.name AS test_name, r.score, r.total, r.created_at
+        FROM results r
+        JOIN tests t ON r.test_id = t.id
+        WHERE r.user_id = ?
+        ORDER BY r.created_at DESC
+    ''', (user_id,))
+    rows = [dict(r) for r in cur.fetchall()]
+    conn.close()
+    return rows
+
 
 def get_latest_result_for_user(user_id: int) -> Optional[Dict[str, Any]]:
     row = execute_query("SELECT * FROM results WHERE user_id=? ORDER BY id DESC LIMIT 1", (user_id,), fetchone=True)
@@ -448,6 +547,12 @@ def import_tests_from_file(path: str, overwrite: bool = False) -> List[int]:
         tid = import_test_from_dict(item, overwrite=overwrite)
         created.append(tid)
     return created
+
+def get_group_link_by_name(group_name: str):
+    """Admin kiritgan guruh linkini bazadan olib keladi."""
+    row = execute_query("SELECT link FROM groups WHERE name=?", (group_name,), fetchone=True)
+    return row[0] if row else None
+
 
 # -------------------------
 # Stats & leaderboards
