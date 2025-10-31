@@ -231,31 +231,48 @@ async def handle_starttest_cb(update: Update, context: ContextTypes.DEFAULT_TYPE
 # MAIN MENU HANDLER: handles both registration steps and menu commands
 # ---------------------------------------------------------------------------
 async def handle_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Central message handler. Controls registration flows, admin creation flows and menu commands."""
+    """Central message handler. Handles registration, admin flows, and menu commands."""
     message = update.message
     text = (message.text or "").strip() if message else ""
     ud = context.user_data
 
-    # ---------------- Registration: Name -> Contact (ONLY via contact button) ----------------
+    # ---------------- Registration: Name -> Contact ----------------
     if ud.get("mode") == "awaiting_name":
-        # Save the provided name and ask for contact via contact button (only)
+        # Save the provided name and ask for contact
         full_name = text or update.effective_user.full_name or ""
         ud["full_name"] = full_name
         ud["mode"] = "awaiting_phone"
 
-        # Send keyboard with contact request (the user must press the button)
-        await message.reply_text("📱 Iltimos, telefon raqamingizni pastdagi tugma orqali yuboring:", reply_markup=_make_contact_keyboard())
+        # Send keyboard with contact request (optional)
+        await message.reply_text(
+            "📱 Iltimos, telefon raqamingizni pastdagi tugma orqali yuboring yoki yozib yuboring:",
+            reply_markup=_make_contact_keyboard()
+        )
         return
 
     if ud.get("mode") == "awaiting_phone":
-        # We only accept a contact message, not plain typed phone numbers
+        # Prefer contact from button, fallback to typed number
+        phone_number = None
         contact = message.contact if message else None
-        if not contact or not getattr(contact, "phone_number", None):
-            # If user tries to type phone manually, politely remind to use the button
-            await message.reply_text("❗ Iltimos, raqamni yozish orqali emas, pastdagi tugma orqali yuboring (📱 Telefon raqamini yuborish).")
+
+        if contact and getattr(contact, "phone_number", None):
+            phone_number = contact.phone_number
+        elif text:
+            # Simple validation: check if it looks like a phone number
+            digits = "".join(filter(str.isdigit, text))
+            if 9 <= len(digits) <= 15:  # basic length check
+                phone_number = "+" + digits if not text.startswith("+") else text
+            else:
+                await message.reply_text(
+                    "❗ Telefon raqam noto‘g‘ri kiritildi. Iltimos, tugma orqali yoki to‘g‘ri raqam kiriting."
+                )
+                return
+        else:
+            await message.reply_text(
+                "❗ Telefon raqamni tugma orqali yuboring yoki yozib yuboring."
+            )
             return
 
-        phone_number = contact.phone_number
         full_name = ud.get("full_name") or update.effective_user.full_name or ""
         username = update.effective_user.username or None
 
@@ -264,13 +281,17 @@ async def handle_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
             add_user_if_not_exists(update.effective_user.id, full_name, username, phone_number)
         except Exception as e:
             logger.exception("Foydalanuvchini bazaga saqlashda xato: %s", e)
-            await message.reply_text("❌ Foydalanuvchini saqlashda xatolik yuz berdi. Iltimos, keyinroq qayta urinib ko‘ring.")
+            await message.reply_text(
+                "❌ Foydalanuvchini saqlashda xatolik yuz berdi. Iltimos, keyinroq qayta urinib ko‘ring."
+            )
             ud.clear()
             return
 
         ud.clear()
         await message.reply_text(f"✅ Rahmat, {full_name}! Telefon raqamingiz {phone_number} saqlandi.")
-        await message.reply_text("Menyu:", reply_markup=main_menu(update.effective_user.id in ADMIN_IDS))
+        await message.reply_text(
+            "Menyu:", reply_markup=main_menu(update.effective_user.id in ADMIN_IDS)
+        )
         return
 
     # ---------------- Backwards-compatible user/admin code (if you used codes earlier) ----------------

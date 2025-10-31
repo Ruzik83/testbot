@@ -5,13 +5,15 @@ import os
 # ===============================
 
 # Bot token (sizning tokeningiz)
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "8379535331:AAHWjy58p1Q4WtoB01_hKtPuVdVJK4aBQ8A")
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "8365187456:AAH7-FqZ46Kt3CrptqUpklHMpbj2JGTUyN8")
 
 # Admin ID ro‘yxati
-ADMIN_IDS = [int(x) for x in os.environ.get("ADMIN_IDS", "").split(",") if x.strip()] or [5078020313]
+# config.py
+
+ADMIN_IDS = [5078020313, 99250032]
 
 # Admin kod (agar kerak bo‘lsa)
-ADMIN_CODE = os.environ.get("ADMIN_CODE", "secret123")  # bu kod orqali admin bo‘lish mumkin
+ADMIN_CODE = os.environ.get("ADMIN_CODE", "admin2891")  # bu kod orqali admin bo‘lish mumkin
 
 # ===============================
 # 🔹 Ma’lumotlar Bazasi (PostgreSQL)
